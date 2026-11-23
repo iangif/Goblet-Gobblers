@@ -113,6 +113,35 @@ SIZE_WEIGHT = (1.0, 1.5, 2.0)
 # GROWTH[n] for n pieces in a line
 GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
 
+def line_value(owners, sizes, line, x):
+    """Return a value representing how promising a line is for player x."""
+    n = 0 # x's top pieces in the line
+    weight_sum = 0.0 # sum of size weights
+    discount = 1.0 # product of discounts for the opponent's cells
+
+    # Process each cell in the line
+    for (r, c) in line:
+        owner = owners[r][c]
+        
+        # player's piece is on top
+        if owner == x:
+            n += 1
+            weight_sum += SIZE_WEIGHT[sizes[r][c]]
+        
+        # opponent's piece is on top
+        elif owner != EMPTY:
+            discount *= OPP_DISCOUNT[sizes[r][c]]
+            if discount == 0.0:
+                # if the opponent has a large piece in the line,
+                # automatically return 0
+                return 0.0
+    
+    # player has no pieces in the line
+    if n == 0:
+        return 0.0
+
+    return GROWTH[n] * (weight_sum / n) * discount
+
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):

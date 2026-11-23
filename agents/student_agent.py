@@ -85,6 +85,35 @@ def live_lines(board):
             if all(board[r, c, 0] != OBSTACLE for (r, c) in line)]
 
 
+# ===================================================================================
+# EVALUATION
+#
+# Eval(state) = sum over live lines of [value(line, player) - value(line, opponent)]
+#   where player is the side to move, so a positive score is good for the side to move.
+#   NOTE: we are using the negamax convention because the game is:
+#       (i) two-player and
+#       (ii) zero-sum.
+#
+# value(line, x) = GROWTH[n]
+#                  * (average "size weight" of x's pieces in the line)
+#                  * (product of discounts for the opponent's cells in the line)
+#   where:
+#       - n is the number of x's top pices in the line
+#       - GROWTH is the score associated to each n
+#       - size weights increase as the size increases since larger pieces are safer
+#       - discounts reduce the value of a line based on on the opponent's
+#         cells in the same line
+#         NOTE: a line that has an opponent's large has value=0
+# ===================================================================================
+
+# Both indexed by SMALL, MEDIUM, LARGE
+OPP_DISCOUNT = (0.5, 0.25, 0.0)
+SIZE_WEIGHT = (1.0, 1.5, 2.0)
+
+# GROWTH[n] for n pieces in a line
+GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
+
+
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
     def __init__(self):

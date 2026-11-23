@@ -162,6 +162,17 @@ def evaluate(state):
 
 # ===================================================================================
 # SEARCH
+#
+# Negamax with alpha-beta pruning. 
+# Negamax is a simplified version of Minimax for zero-sum games: because one player's
+# gain is the other's equal loss, both players simply try to maximize their own score.
+# 
+# Scores are always relative to the current player (state.to_move). Since the 
+# perspective flips each turn, recursive calls are negated and the (alpha, beta)
+# bounds are swapped and negated (-beta, -alpha).
+#
+# Win scores are reduced by the search depth (WIN_SCORE - plies) so the agent prioritizes
+# winning as fast as possible and delaying losses as long as possible.
 # ===================================================================================
 
 

@@ -61,6 +61,7 @@ class State:
     def winner(self):
         """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
         last_mover = 3 - self.to_move
+        return check_winner(self.board, last_mover)
 
     def is_draw(self):
         """Return whether the current state results in a draw."""
@@ -154,7 +155,7 @@ def evaluate(state):
     me = state.to_move
     opp = 3 - me
     score = 0.0
-    for line in state.ines:
+    for line in state.lines:
         score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
     return score
 

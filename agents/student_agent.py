@@ -19,6 +19,7 @@ import time
 
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
+TIME_BUDGET = 1.6 # seconds allowed per step
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):

@@ -113,6 +113,7 @@ SIZE_WEIGHT = (1.0, 1.5, 2.0)
 # GROWTH[n] for n pieces in a line
 GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
 
+
 def line_value(owners, sizes, line, x):
     """Return a value representing how promising a line is for player x."""
     n = 0 # x's top pieces in the line
@@ -141,6 +142,26 @@ def line_value(owners, sizes, line, x):
         return 0.0
 
     return GROWTH[n] * (weight_sum / n) * discount
+
+
+def evaluate(state):
+    """Evaluate a state position to get a heuristic score of a NON-terminal position.
+    The evaluation is from state.to_move's point of view (consistent with negamax).
+
+    Positive --> good for the side to move.
+    """
+    owners, sizes = state.tops()
+    me = state.to_move
+    opp = 3 - me
+    score = 0.0
+    for line in state.ines:
+        score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
+    return score
+
+
+# ===================================================================================
+# SEARCH
+# ===================================================================================
 
 
 @register_agent("student_agent")          # do not change this string

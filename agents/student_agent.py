@@ -1,11 +1,24 @@
-"""Student agent: edit ONLY this file."""
+"""Student agent: edit ONLY this file.
+
+Sections:
+    STATE (shared) is a thin wrapper around helper functions for later improvement
+    EVALUATION implements the evaluation function evaluate()
+    SEARCH writes StudentAgent.step() and the search algorithm
+"""
 from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view)
+                     check_move_validity, copy_state, top_view, LINES)
 from constants import *
 import numpy as np
 import time
+
+# ===================================================================================
+# CONSTANTS
+# ===================================================================================
+
+WIN_SCORE = 1_000_000 # score of a won position
+EVAL_BOUND = 100_000 # bound on eval function
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):

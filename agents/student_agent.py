@@ -175,6 +175,53 @@ def evaluate(state):
 # winning as fast as possible and delaying losses as long as possible.
 # ===================================================================================
 
+class SearchTimeout(Exception):
+    """Raised inside negamax when the deadline passes; step() catches it."""
+
+def order_moves(moves):
+    """Try large pieces first, and placements before board moves (stable sort)."""
+    # Sorts by piece sizes (largest to smallest pieces)
+    return sorted(moves, key=lambda m: (-m.size, m.src is not None))
+
+def negamax(state, depth, alpha, beta, root_ply, deadline):
+    """Recursively searches the game tree to find the best score for the current player"""
+    # check if we've reached the time limit
+    if time.perf_counter() > deadline:
+        raise SearchTimeout
+
+    w = state.winner()
+    dist = state.ply - root_ply # track how many moves away from the root the board state is
+    if w != 0: # i.e. someone has won
+        if w == state.to_move:
+            return (WIN_SCORE - dist) # reward faster wins
+        else:
+            return -(WIN_SCORE - dist) # delay loss
+    if state.is_draw():
+        return 0
+
+    moves = state.moves()
+    if not moves: # No legal moves --> they lose
+        return -(WIN_SCORE - dist)
+    if depth == 0: # Max depth reached; used heuristic to determine who is winning
+        return evaluate(state)
+
+    best = -float("inf")
+    # Recursive search with alpha-beta pruning
+    for mv in order_moves(moves):
+        state.play(mv)
+        
+        try: # Recursivly evaluate the opponent's response
+            val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
+        finally: 
+            state.undo() # always undo the move so board state stays clean for next loop iteration
+        if val > best:
+            best = val
+        if best > alpha:
+            alpha = best
+        if alpha >= beta: # Pruning
+            break
+
+    return best
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):

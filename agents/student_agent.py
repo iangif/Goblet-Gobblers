@@ -223,6 +223,27 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
 
     return best
 
+def search_root(state, depth, deadline):
+    """Searches the top level (ply 1) of the game tree to find the best actual move.
+    Returns the (best_move, best_val) for the current player.
+    """
+    root_ply = state.ply # starting ply
+    best_move, best_val = None, -float("inf") # track best move and score found so far
+    alpha, beta = -float("inf"), float("inf") # initalize alpha-beta window
+
+    # Try all legal moves from the current board, trying strongest ones first
+    for mv in order_moves(state.moves()):
+        state.play(mv)
+        try:
+            val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
+        finally:
+            state.undo()
+        if val > best_val:
+            best_move, best_val = mv, val # update best
+        if best_val > alpha: 
+            alpha = best_val # update alpha so subsequent root moves can prune branches with worse scores
+    return best_move, best_val
+
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
     def __init__(self):

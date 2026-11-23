@@ -21,6 +21,70 @@ WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
 
+
+# ===================================================================================
+# STATE
+# 
+# Search and evaluation interact with the position through these methods.
+# For now, they just wrap the given helper's, but later, we can try to optimize them.
+# ===================================================================================
+
+class State:
+    """Game position & whose turn it is."""
+
+    def __init__(self, board, reserves, to_move, ply, lines):
+        self.board = board
+        self.reserves = reserves
+        self.to_move = to_move
+        self.ply = ply
+        self.lines = lines
+        self._history = []
+
+    def moves(self, mv):
+        """Return a list of all valid moves."""
+        return get_valid_moves(self.board, self.reserves, self.to_move, mv)
+
+    def play(self, mv):
+        """Executes a move on the board and updates whose turn it is."""
+        self._history.append((self.board, self.reserves))
+        self.board, self.reserves = copy_state(self.board, self.reserves)
+        execute_move(self.board, self.reserves, self.to_move, mv)
+        self.to_move = 3 - self.to_move
+        self.ply += 1
+
+    def undo(self):
+        """Undo the most recent move and restore the state."""
+        self.board, self.reserves = self._history.pop()
+        self.to_move = 3 - self.to_move
+        self.ply -= 1
+    
+    def winner(self):
+        """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
+        last_mover = 3 - self.to_move
+
+    def is_draw(self):
+        """Return whether the current state results in a draw."""
+        return self.ply >= MAX_PLIES
+
+    def tops(self):
+        """
+        Return the top piece of every cell as two 4 x 4 arrays, (owners, sizes)
+        using the helper function. Returns lists instead since access is faster.
+        """
+        owners, sizes = top_view(self.board)
+        return owners.tolist(), sizes.tolist()
+
+
+def live_lines(board):
+    """Return a list of the lines that do not contain an obstacle.
+    
+    A line through an obstacle can never be used to win, so ignore it.
+    This function is called once.
+    """
+    return [line for line in LINES[WIN_LENGTH]
+            if all(board[r, c, 0] != OBSTACLE for (r, c) in line)]
+
+
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
     def __init__(self):

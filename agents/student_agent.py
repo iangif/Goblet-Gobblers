@@ -40,9 +40,9 @@ class State:
         self.lines = lines
         self._history = []
 
-    def moves(self, mv):
+    def moves(self):
         """Return a list of all valid moves."""
-        return get_valid_moves(self.board, self.reserves, self.to_move, mv)
+        return get_valid_moves(self.board, self.reserves, self.to_move)
 
     def play(self, mv):
         """Executes a move on the board and updates whose turn it is."""

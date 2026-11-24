@@ -214,9 +214,9 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
             val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
         finally: 
             state.undo() # always undo the move so board state stays clean for next loop iteration
-        if val > best:
+        if val > best: # track highest score 
             best = val
-        if best > alpha:
+        if best > alpha: # update alpha, best score so far
             alpha = best
         if alpha >= beta: # Pruning
             break

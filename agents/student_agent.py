@@ -251,6 +251,8 @@ class StudentAgent(Agent):
         within INIT_TIME_LIMIT seconds."""
         super().__init__()
         self.name = "StudentAgent"
+        self.my_turns = 0 # step() calls so far; used to recover the ply count
+        self.lines = None # live lines, built on the first step
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -264,4 +266,29 @@ class StudentAgent(Agent):
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
-        return random_move(board, reserves, player)
+
+        deadline = start + TIME_BUDGET
+
+        # track global ply count of the game
+        ply = 2 * self.my_turns + (0 if player == PLAYER_1 else 1)
+        self.my_turns += 1
+
+        # cache all winning lines once on first turn
+        if self.lines is None:
+            self.lines = live_lines(board)
+
+        state = State(board, reserves, player, ply, self.lines)
+        best = state.moves()[0] # legal fall back move if time runs out
+
+        # iterative deepning loop
+        for depth in range(1, MAX_DEPTH + 1):
+            try:
+                mv, val = search_root(state, depth, deadline)
+            except SearchTimeout:
+                break
+            if mv is not None:
+                best = mv
+            if abs(val) >= WIN_SCORE - 100: # exit early if a forced win or loss is found
+                break
+        return best
+

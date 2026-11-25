@@ -20,7 +20,8 @@ import time
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
-MAX_DEPTH = 2 # max depth 2 for baseline search
+MAX_DEPTH = 5 # max depth 2 for baseline search
+DEBUG_LOG = True # prints one line per move;
 
 # ===================================================================================
 # STATE
@@ -32,13 +33,15 @@ MAX_DEPTH = 2 # max depth 2 for baseline search
 class State:
     """Game position & whose turn it is."""
 
-    def __init__(self, board, reserves, to_move, ply, lines):
+    def __init__(self, board, reserves, to_move, ply, lines, history=None):
         self.board = board
         self.reserves = reserves
         self.to_move = to_move
         self.ply = ply
         self.lines = lines
         self._history = []
+        self.killers = {} # distance from the root -> the 2 latest moves that caused a cutoff there
+        self.history = history if history is not None else {} # move -> how often it caused cutoffs
 
     def moves(self):
         """Return a list of all valid moves."""
@@ -178,10 +181,25 @@ def evaluate(state):
 class SearchTimeout(Exception):
     """Raised inside negamax when the deadline passes; step() catches it."""
 
-def order_moves(moves):
-    """Try large pieces first, and placements before board moves (stable sort)."""
-    # Sorts by piece sizes (largest to smallest pieces)
-    return sorted(moves, key=lambda m: (-m.size, m.src is not None))
+def order_moves(moves, state, dist):
+    k1, k2 = state.killers.get(dist, (None, None))
+    history = state.history
+
+    def key(m):
+        if m == k1:
+            return (0, 0, 0, 0)
+        if m == k2:
+            return (1, 0, 0, 0)
+        return (2, -history.get(m, 0), -m.size, m.src is not None)
+
+    return sorted(moves, key=key)
+
+def record_cutoff(state, dist, mv, depth):
+    k = state.killers.setdefault(dist, [None, None])
+    if k[0] != mv:
+        k[1] = k[0]
+        k[0] = mv
+    state.history[mv] = state.history.get(mv, 0) + depth * depth
 
 def negamax(state, depth, alpha, beta, root_ply, deadline):
     """Recursively searches the game tree to find the best score for the current player"""
@@ -199,15 +217,15 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
     if state.is_draw():
         return 0
 
+    if depth == 0: # Max depth reached; used heuristic to determine who is winning
+            return evaluate(state)
     moves = state.moves()
     if not moves: # No legal moves --> they lose
         return -(WIN_SCORE - dist)
-    if depth == 0: # Max depth reached; used heuristic to determine who is winning
-        return evaluate(state)
 
     best = -float("inf")
     # Recursive search with alpha-beta pruning
-    for mv in order_moves(moves):
+    for mv in order_moves(moves, state, dist):
         state.play(mv)
         
         try: # Recursivly evaluate the opponent's response
@@ -219,11 +237,12 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
         if best > alpha: # update alpha, best score so far
             alpha = best
         if alpha >= beta: # Pruning
+            record_cutoff(state, dist, mv, depth)
             break
 
     return best
 
-def search_root(state, depth, deadline):
+def search_root(state, depth, deadline, first=None):
     """Searches the top level (ply 1) of the game tree to find the best actual move.
     Returns the (best_move, best_val) for the current player.
     """
@@ -232,7 +251,11 @@ def search_root(state, depth, deadline):
     alpha, beta = -float("inf"), float("inf") # initalize alpha-beta window
 
     # Try all legal moves from the current board, trying strongest ones first
-    for mv in order_moves(state.moves()):
+    moves = order_moves(state.moves(), state, 0)
+    if first is not None and first in moves: # best move of the previous depth goes first
+        moves.remove(first)
+        moves.insert(0, first)
+    for mv in moves:
         state.play(mv)
         try:
             val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
@@ -253,6 +276,7 @@ class StudentAgent(Agent):
         self.name = "StudentAgent"
         self.my_turns = 0 # step() calls so far; used to recover the ply count
         self.lines = None # live lines, built on the first step
+        self.history = {} # keeps history for the whole game
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -277,18 +301,28 @@ class StudentAgent(Agent):
         if self.lines is None:
             self.lines = live_lines(board)
 
-        state = State(board, reserves, player, ply, self.lines)
+        state = State(board, reserves, player, ply, self.lines, self.history)
         best = state.moves()[0] # legal fall back move if time runs out
+        depth_done = 0 # deepest search that finished before the deadline
+        forced = False # True if we stopped early because a forced win or loss was found
 
-        # iterative deepning loop
+        # iterative deepening loop
+        prev_best = None
         for depth in range(1, MAX_DEPTH + 1):
             try:
-                mv, val = search_root(state, depth, deadline)
+                mv, val = search_root(state, depth, deadline, prev_best)
             except SearchTimeout:
                 break
             if mv is not None:
                 best = mv
+                prev_best = mv
+                depth_done = depth
             if abs(val) >= WIN_SCORE - 100: # exit early if a forced win or loss is found
+                forced = True
                 break
+
+        if DEBUG_LOG:
+            print(f"DEPTH P{player} ply={ply} depth={depth_done} forced={int(forced)} "
+                  f"time={time.perf_counter() - start:.2f}", flush=True)
         return best
 

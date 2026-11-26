@@ -20,7 +20,7 @@ import time
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
-
+MAX_DEPTH = 2 # max depth 2 for baseline search
 
 # ===================================================================================
 # STATE
@@ -40,9 +40,9 @@ class State:
         self.lines = lines
         self._history = []
 
-    def moves(self, mv):
+    def moves(self):
         """Return a list of all valid moves."""
-        return get_valid_moves(self.board, self.reserves, self.to_move, mv)
+        return get_valid_moves(self.board, self.reserves, self.to_move)
 
     def play(self, mv):
         """Executes a move on the board and updates whose turn it is."""
@@ -61,6 +61,7 @@ class State:
     def winner(self):
         """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
         last_mover = 3 - self.to_move
+        return check_winner(self.board, last_mover)
 
     def is_draw(self):
         """Return whether the current state results in a draw."""
@@ -149,20 +150,106 @@ def evaluate(state):
     The evaluation is from state.to_move's point of view (consistent with negamax).
 
     Positive --> good for the side to move.
+
+    The evaluation takes the form: sum over value(line, me) - value(line, opp) because:
+        (i) The sign flips correctly for negamax. Eval_me(state) = -Eval_opp(state).
+        (ii) The agent is incentivized to defend. If the eval was sum over value(line, me),
+            the agent would never be encouraged to block the opponent.
+        (iii) Taking a sum instead of a max rewards the agent for finding different ways
+            to win at the same time.
     """
     owners, sizes = state.tops()
     me = state.to_move
     opp = 3 - me
     score = 0.0
-    for line in state.ines:
+    for line in state.lines:
         score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
     return score
 
 
 # ===================================================================================
 # SEARCH
+#
+# Negamax with alpha-beta pruning. 
+# Negamax is a simplified version of Minimax for zero-sum games: because one player's
+# gain is the other's equal loss, both players simply try to maximize their own score.
+# 
+# Scores are always relative to the current player (state.to_move). Since the 
+# perspective flips each turn, recursive calls are negated and the (alpha, beta)
+# bounds are swapped and negated (-beta, -alpha).
+#
+# Win scores are reduced by the search depth (WIN_SCORE - plies) so the agent prioritizes
+# winning as fast as possible and delaying losses as long as possible.
 # ===================================================================================
 
+class SearchTimeout(Exception):
+    """Raised inside negamax when the deadline passes; step() catches it."""
+
+def order_moves(moves):
+    """Try large pieces first, and placements before board moves (stable sort)."""
+    # Sorts by piece sizes (largest to smallest pieces)
+    return sorted(moves, key=lambda m: (-m.size, m.src is not None))
+
+def negamax(state, depth, alpha, beta, root_ply, deadline):
+    """Recursively searches the game tree to find the best score for the current player"""
+    # check if we've reached the time limit
+    if time.perf_counter() > deadline:
+        raise SearchTimeout
+
+    w = state.winner()
+    dist = state.ply - root_ply # track how many moves away from the root the board state is
+    if w != 0: # i.e. someone has won
+        if w == state.to_move:
+            return (WIN_SCORE - dist) # reward faster wins
+        else:
+            return -(WIN_SCORE - dist) # delay loss
+    if state.is_draw():
+        return 0
+
+    moves = state.moves()
+    if not moves: # No legal moves --> lose
+        return -(WIN_SCORE - dist)
+    if depth == 0: # Max depth reached; used heuristic to determine who is winning
+        return evaluate(state)
+
+    best = -float("inf")
+    # Recursive search with alpha-beta pruning
+    for mv in order_moves(moves):
+        state.play(mv)
+        
+        try: # Recursivly evaluate the opponent's response
+            val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
+        finally: 
+            state.undo() # always undo the move so board state stays clean for next loop iteration
+        if val > best: # track highest score 
+            best = val
+        if best > alpha: # update alpha, best score so far
+            alpha = best
+        if alpha >= beta: # Pruning
+            break
+
+    return best
+
+def search_root(state, depth, deadline):
+    """Searches the top level (ply 1) of the game tree to find the best actual move.
+    Returns the (best_move, best_val) for the current player.
+    """
+    root_ply = state.ply # starting ply
+    best_move, best_val = None, -float("inf") # track best move and score found so far
+    alpha, beta = -float("inf"), float("inf") # initalize alpha-beta window
+
+    # Try all legal moves from the current board, trying strongest ones first
+    for mv in order_moves(state.moves()):
+        state.play(mv)
+        try:
+            val = -negamax(state, depth - 1, -beta, -alpha, root_ply, deadline)
+        finally:
+            state.undo()
+        if val > best_val:
+            best_move, best_val = mv, val # update best
+        if best_val > alpha: 
+            alpha = best_val # update alpha so subsequent root moves can prune branches with worse scores
+    return best_move, best_val
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
@@ -171,6 +258,8 @@ class StudentAgent(Agent):
         within INIT_TIME_LIMIT seconds."""
         super().__init__()
         self.name = "StudentAgent"
+        self.my_turns = 0 # step() calls so far; used to recover the ply count
+        self.lines = None # live lines, built on the first step
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -184,4 +273,29 @@ class StudentAgent(Agent):
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
-        return random_move(board, reserves, player)
+
+        deadline = start + TIME_BUDGET
+
+        # track global ply count of the game
+        ply = 2 * self.my_turns + (0 if player == PLAYER_1 else 1)
+        self.my_turns += 1
+
+        # cache all winning lines once on first turn
+        if self.lines is None:
+            self.lines = live_lines(board)
+
+        state = State(board, reserves, player, ply, self.lines)
+        best = state.moves()[0] # legal fall back move if time runs out
+
+        # iterative deepning loop
+        for depth in range(1, MAX_DEPTH + 1):
+            try:
+                mv, val = search_root(state, depth, deadline)
+            except SearchTimeout:
+                break
+            if mv is not None:
+                best = mv
+            if abs(val) >= WIN_SCORE - 100: # exit early if a forced win or loss is found
+                break
+        return best
+

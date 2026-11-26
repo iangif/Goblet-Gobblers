@@ -200,7 +200,7 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
         return 0
 
     moves = state.moves()
-    if not moves: # No legal moves --> they lose
+    if not moves: # No legal moves --> lose
         return -(WIN_SCORE - dist)
     if depth == 0: # Max depth reached; used heuristic to determine who is winning
         return evaluate(state)

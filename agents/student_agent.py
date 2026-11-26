@@ -150,6 +150,13 @@ def evaluate(state):
     The evaluation is from state.to_move's point of view (consistent with negamax).
 
     Positive --> good for the side to move.
+
+    The evaluation takes the form: sum over value(line, me) - value(line, opp) because:
+        (i) The sign flips correctly for negamax. Eval_me(state) = -Eval_opp(state).
+        (ii) The agent is incentivized to defend. If the eval was sum over value(line, me),
+            the agent would never be encouraged to block the opponent.
+        (iii) Taking a sum instead of a max rewards the agent for finding different ways
+            to win at the same time.
     """
     owners, sizes = state.tops()
     me = state.to_move

@@ -20,8 +20,11 @@ import time
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
-MAX_DEPTH = 5 # max depth 2 for baseline search
+MAX_DEPTH = 7 # max depth 2 for baseline search
 DEBUG_LOG = True # prints one line per move;
+
+CELL = [(r, c) for r in range(4) for c in range(4)]   # cell index -> (row, col)
+IDX = {rc: i for i, rc in enumerate(CELL)}             # (row, col) -> cell index
 
 # ===================================================================================
 # STATE
@@ -30,53 +33,184 @@ DEBUG_LOG = True # prints one line per move;
 # For now, they just wrap the given helper's, but later, we can try to optimize them.
 # ===================================================================================
 
+
+# class State:
+#     """Game position & whose turn it is."""
+
+#     def __init__(self, board, reserves, to_move, ply, lines, history=None):
+#         self.board = board
+#         self.reserves = reserves
+#         self.to_move = to_move
+#         self.ply = ply
+#         self.lines = lines
+#         self._history = []
+#         self.killers = {} # distance from the root -> the 2 latest moves that caused a cutoff there
+#         self.history = history if history is not None else {} # move -> how often it caused cutoffs
+
+#     def moves(self):
+#         """Return a list of all valid moves."""
+#         return get_valid_moves(self.board, self.reserves, self.to_move)
+
+#     def play(self, mv):
+#         """Executes a move on the board and updates whose turn it is."""
+#         self._history.append((self.board, self.reserves))
+#         self.board, self.reserves = copy_state(self.board, self.reserves)
+#         execute_move(self.board, self.reserves, self.to_move, mv)
+#         self.to_move = 3 - self.to_move
+#         self.ply += 1
+
+#     def undo(self):
+#         """Undo the most recent move and restore the state."""
+#         self.board, self.reserves = self._history.pop()
+#         self.to_move = 3 - self.to_move
+#         self.ply -= 1
+    
+#     def winner(self):
+#         """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
+#         last_mover = 3 - self.to_move
+#         return check_winner(self.board, last_mover)
+
+#     def is_draw(self):
+#         """Return whether the current state results in a draw."""
+#         return self.ply >= MAX_PLIES
+
+#     def tops(self):
+#         """
+#         Return the top piece of every cell as two 4 x 4 arrays, (owners, sizes)
+#         using the helper function. Returns lists instead since access is faster.
+#         """
+#         owners, sizes = top_view(self.board)
+#         return owners.tolist(), sizes.tolist()
+
 class State:
-    """Game position & whose turn it is."""
+    """Game position stored as plain Python lists (no numpy in the search loop).
+
+    slots[3*cell + size] = owner of the piece of that size in that cell (0 if none)
+    top_owner[cell] / top_size[cell] = the visible piece (size -1: empty, 99: obstacle)
+    res[player][size] = pieces left in the reserve
+    """
 
     def __init__(self, board, reserves, to_move, ply, lines, history=None):
-        self.board = board
-        self.reserves = reserves
         self.to_move = to_move
         self.ply = ply
-        self.lines = lines
-        self._history = []
-        self.killers = {} # distance from the root -> the 2 latest moves that caused a cutoff there
-        self.history = history if history is not None else {} # move -> how often it caused cutoffs
+        self.killers = {}
+        self.history = history if history is not None else {}
+        self.slots = [int(board[r, c, s]) for (r, c) in CELL for s in range(3)]
+        self.res = [[int(reserves[p, s]) for s in range(3)] for p in range(3)]
+        self.top_owner = [0] * 16
+        self.top_size = [-1] * 16
+        for i in range(16):
+            if self.slots[3 * i] == OBSTACLE:
+                self.top_owner[i] = OBSTACLE
+                self.top_size[i] = 99
+            else:
+                self._retop(i)
+        # lines as lists of cell indices, and for every cell the lines that go through it
+        self.lines = [tuple(IDX[rc] for rc in line) for line in lines]
+        self.lines_at = [[] for _ in range(16)]
+        for line in self.lines:
+            for i in line:
+                self.lines_at[i].append(line)
+        self.undo_stack = []
+        self.last_win = 0 # winner (0, 1 or 2) after the last move played
+
+    def _retop(self, i):
+        """Recompute the visible piece of cell i from its slots."""
+        slots = self.slots
+        for s in (2, 1, 0):
+            o = slots[3 * i + s]
+            if o:
+                self.top_owner[i] = o
+                self.top_size[i] = s
+                return
+        self.top_owner[i] = 0
+        self.top_size[i] = -1
 
     def moves(self):
-        """Return a list of all valid moves."""
-        return get_valid_moves(self.board, self.reserves, self.to_move)
+        """Return all legal moves, in the same order as helpers.get_valid_moves."""
+        p = self.to_move
+        top_owner, top_size = self.top_owner, self.top_size
+        res = self.res[p]
+        out = []
+        for s in (0, 1, 2):
+            if res[s] >= 1:
+                for i in range(16):
+                    if top_size[i] < s:
+                        out.append(Move._unchecked(None, CELL[i], s))
+        for i in range(16):
+            if top_owner[i] == p:
+                s = top_size[i]
+                for j in range(16):
+                    if j != i and top_size[j] < s:
+                        out.append(Move._unchecked(CELL[i], CELL[j], s))
+        return out
 
     def play(self, mv):
-        """Executes a move on the board and updates whose turn it is."""
-        self._history.append((self.board, self.reserves))
-        self.board, self.reserves = copy_state(self.board, self.reserves)
-        execute_move(self.board, self.reserves, self.to_move, mv)
-        self.to_move = 3 - self.to_move
+        p = self.to_move
+        size = mv.size
+        slots, top_owner, top_size = self.slots, self.top_owner, self.top_size
+        dest = IDX[mv.dest]
+        src = -1
+        if mv.src is None:
+            self.res[p][size] -= 1
+        else:
+            src = IDX[mv.src]
+            slots[3 * src + size] = 0
+            self._retop(src)
+        old_o, old_s = top_owner[dest], top_size[dest]
+        slots[3 * dest + size] = p
+        top_owner[dest] = p
+        top_size[dest] = size
+        self.undo_stack.append((src, dest, size, old_o, old_s))
+
+        # winner after this move: only lines through the changed cells can be new
+        opp = 3 - p
+        w = 0
+        if src >= 0:
+            o = top_owner[src]
+            if o == opp: # uncovering gives the opponent priority
+                for line in self.lines_at[src]:
+                    if top_owner[line[0]] == opp and top_owner[line[1]] == opp \
+                       and top_owner[line[2]] == opp and top_owner[line[3]] == opp:
+                        w = opp
+                        break
+        if w == 0:
+            for line in self.lines_at[dest]:
+                if top_owner[line[0]] == p and top_owner[line[1]] == p \
+                   and top_owner[line[2]] == p and top_owner[line[3]] == p:
+                    w = p
+                    break
+            if w == 0 and src >= 0 and top_owner[src] == p:
+                for line in self.lines_at[src]:
+                    if top_owner[line[0]] == p and top_owner[line[1]] == p \
+                       and top_owner[line[2]] == p and top_owner[line[3]] == p:
+                        w = p
+                        break
+        self.last_win = w
+        self.to_move = opp
         self.ply += 1
 
     def undo(self):
-        """Undo the most recent move and restore the state."""
-        self.board, self.reserves = self._history.pop()
+        src, dest, size, old_o, old_s = self.undo_stack.pop()
         self.to_move = 3 - self.to_move
         self.ply -= 1
-    
+        p = self.to_move
+        self.slots[3 * dest + size] = 0
+        self.top_owner[dest] = old_o
+        self.top_size[dest] = old_s
+        if src >= 0:
+            self.slots[3 * src + size] = p
+            self.top_owner[src] = p
+            self.top_size[src] = size
+        else:
+            self.res[p][size] += 1
+        self.last_win = 0 # a position we undo to was never terminal
+
     def winner(self):
-        """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
-        last_mover = 3 - self.to_move
-        return check_winner(self.board, last_mover)
+        return self.last_win
 
     def is_draw(self):
-        """Return whether the current state results in a draw."""
         return self.ply >= MAX_PLIES
-
-    def tops(self):
-        """
-        Return the top piece of every cell as two 4 x 4 arrays, (owners, sizes)
-        using the helper function. Returns lists instead since access is faster.
-        """
-        owners, sizes = top_view(self.board)
-        return owners.tolist(), sizes.tolist()
 
 
 def live_lines(board):
@@ -118,43 +252,73 @@ SIZE_WEIGHT = (1.0, 1.5, 2.0)
 GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
 
 
+# def line_value(owners, sizes, line, x):
+#     """Return a value representing how promising a line is for player x."""
+#     n = 0 # x's top pieces in the line
+#     weight_sum = 0.0 # sum of size weights
+#     discount = 1.0 # product of discounts for the opponent's cells
+
+#     # Process each cell in the line
+#     for (r, c) in line:
+#         owner = owners[r][c]
+        
+#         # player's piece is on top
+#         if owner == x:
+#             n += 1
+#             weight_sum += SIZE_WEIGHT[sizes[r][c]]
+        
+#         # opponent's piece is on top
+#         elif owner != EMPTY:
+#             discount *= OPP_DISCOUNT[sizes[r][c]]
+#             if discount == 0.0:
+#                 # if the opponent has a large piece in the line,
+#                 # automatically return 0
+#                 return 0.0
+    
+#     # player has no pieces in the line
+#     if n == 0:
+#         return 0.0
+
+#     return GROWTH[n] * (weight_sum / n) * discount
+
 def line_value(owners, sizes, line, x):
     """Return a value representing how promising a line is for player x."""
     n = 0 # x's top pieces in the line
     weight_sum = 0.0 # sum of size weights
     discount = 1.0 # product of discounts for the opponent's cells
 
-    # Process each cell in the line
-    for (r, c) in line:
-        owner = owners[r][c]
-        
-        # player's piece is on top
+    for i in line:
+        owner = owners[i]
         if owner == x:
             n += 1
-            weight_sum += SIZE_WEIGHT[sizes[r][c]]
-        
-        # opponent's piece is on top
+            weight_sum += SIZE_WEIGHT[sizes[i]]
         elif owner != EMPTY:
-            discount *= OPP_DISCOUNT[sizes[r][c]]
+            discount *= OPP_DISCOUNT[sizes[i]]
             if discount == 0.0:
-                # if the opponent has a large piece in the line,
-                # automatically return 0
                 return 0.0
-    
-    # player has no pieces in the line
+
     if n == 0:
         return 0.0
 
     return GROWTH[n] * (weight_sum / n) * discount
 
+# def evaluate(state):
+#     """Evaluate a state position to get a heuristic score of a NON-terminal position.
+#     The evaluation is from state.to_move's point of view (consistent with negamax).
+
+#     Positive --> good for the side to move.
+#     """
+#     owners, sizes = state.tops()
+#     me = state.to_move
+#     opp = 3 - me
+#     score = 0.0
+#     for line in state.lines:
+#         score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
+#     return score
 
 def evaluate(state):
-    """Evaluate a state position to get a heuristic score of a NON-terminal position.
-    The evaluation is from state.to_move's point of view (consistent with negamax).
-
-    Positive --> good for the side to move.
-    """
-    owners, sizes = state.tops()
+    """Evaluate a state position (from state.to_move's point of view)."""
+    owners, sizes = state.top_owner, state.top_size
     me = state.to_move
     opp = 3 - me
     score = 0.0

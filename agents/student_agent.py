@@ -11,6 +11,7 @@ from helpers import (Move, get_valid_moves, execute_move, check_winner,
                      check_move_validity, copy_state, top_view, LINES)
 from constants import *
 import numpy as np
+import random
 import time
 
 # ===================================================================================
@@ -22,9 +23,16 @@ EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
 MAX_DEPTH = 7 # max depth 2 for baseline search
 DEBUG_LOG = True # prints one line per move;
+EVAL_CACHE_MAX = 500_000 # clear the eval cache when it grows past this (memory guard)
 
 CELL = [(r, c) for r in range(4) for c in range(4)]   # cell index -> (row, col)
 IDX = {rc: i for i, rc in enumerate(CELL)}             # (row, col) -> cell index
+
+_zrng = random.Random(424) # fixed seed, so the keys are the same in every run
+Z_SLOT = [[[0, _zrng.getrandbits(64), _zrng.getrandbits(64)] for _ in range(3)] for _ in range(16)]
+Z_RES = [[[_zrng.getrandbits(64) for _ in range(max(INITIAL_RESERVE) + 1)] for _ in range(3)]
+         for _ in range(3)]
+Z_SIDE = _zrng.getrandbits(64)
 
 # ===================================================================================
 # STATE
@@ -39,13 +47,16 @@ class State:
     slots[3*cell + size] = owner of the piece of that size in that cell (0 if none)
     top_owner[cell] / top_size[cell] = the visible piece (size -1: empty, 99: obstacle)
     res[player][size] = pieces left in the reserve
+    h = Zobrist hash of (slots, res, to_move), kept up to date by play() and undo()
+    eval_cache = {hash: evaluate(state)}, shared across the whole game
     """
 
-    def __init__(self, board, reserves, to_move, ply, lines, history=None):
+    def __init__(self, board, reserves, to_move, ply, lines, history=None, eval_cache=None):
         self.to_move = to_move
         self.ply = ply
         self.killers = {}
         self.history = history if history is not None else {}
+        self.eval_cache = eval_cache if eval_cache is not None else {}
         self.slots = [int(board[r, c, s]) for (r, c) in CELL for s in range(3)]
         self.res = [[int(reserves[p, s]) for s in range(3)] for p in range(3)]
         self.top_owner = [0] * 16
@@ -64,6 +75,22 @@ class State:
                 self.lines_at[i].append(line)
         self.undo_stack = []
         self.last_win = 0 # winner (0, 1 or 2) after the last move played
+        self.h = self._full_hash()
+
+    def _full_hash(self):
+        """Hash of the position from scratch"""
+        h = 0
+        for i in range(16):
+            for s in range(3):
+                o = self.slots[3 * i + s]
+                if o == PLAYER_1 or o == PLAYER_2:
+                    h ^= Z_SLOT[i][s][o]
+        for p in (PLAYER_1, PLAYER_2):
+            for s in range(3):
+                h ^= Z_RES[p][s][self.res[p][s]]
+        if self.to_move == PLAYER_2:
+            h ^= Z_SIDE
+        return h
 
     def _retop(self, i):
         """Recompute the visible piece of cell i from its slots."""
@@ -102,17 +129,23 @@ class State:
         slots, top_owner, top_size = self.slots, self.top_owner, self.top_size
         dest = IDX[mv.dest]
         src = -1
+        old_h = self.h
+        h = old_h ^ Z_SIDE ^ Z_SLOT[dest][size][p] # slot size at dest is always empty before
         if mv.src is None:
-            self.res[p][size] -= 1
+            n = self.res[p][size]
+            h ^= Z_RES[p][size][n] ^ Z_RES[p][size][n - 1]
+            self.res[p][size] = n - 1
         else:
             src = IDX[mv.src]
+            h ^= Z_SLOT[src][size][p]
             slots[3 * src + size] = 0
             self._retop(src)
+        self.h = h
         old_o, old_s = top_owner[dest], top_size[dest]
         slots[3 * dest + size] = p
         top_owner[dest] = p
         top_size[dest] = size
-        self.undo_stack.append((src, dest, size, old_o, old_s))
+        self.undo_stack.append((src, dest, size, old_o, old_s, old_h))
 
         # winner after this move: only lines through the changed cells can be new
         opp = 3 - p
@@ -142,7 +175,7 @@ class State:
         self.ply += 1
 
     def undo(self):
-        src, dest, size, old_o, old_s = self.undo_stack.pop()
+        src, dest, size, old_o, old_s, self.h = self.undo_stack.pop()
         self.to_move = 3 - self.to_move
         self.ply -= 1
         p = self.to_move
@@ -390,7 +423,11 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
         return 0
 
     if depth == 0: # Max depth reached; used heuristic to determine who is winning
-            return evaluate(state)
+        v = state.eval_cache.get(state.h)
+        if v is None:
+            v = evaluate(state)
+            state.eval_cache[state.h] = v
+        return v
     moves = state.moves()
     if not moves: # No legal moves --> they lose
         return -(WIN_SCORE - dist)
@@ -449,6 +486,7 @@ class StudentAgent(Agent):
         self.my_turns = 0 # step() calls so far; used to recover the ply count
         self.lines = None # live lines, built on the first step
         self.history = {} # keeps history for the whole game
+        self.eval_cache = {} # Zobrist hash -> eval
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -473,7 +511,9 @@ class StudentAgent(Agent):
         if self.lines is None:
             self.lines = live_lines(board)
 
-        state = State(board, reserves, player, ply, self.lines, self.history)
+        if len(self.eval_cache) > EVAL_CACHE_MAX:
+            self.eval_cache.clear()
+        state = State(board, reserves, player, ply, self.lines, self.history, self.eval_cache)
         best = state.moves()[0] # legal fall back move if time runs out
         depth_done = 0 # deepest search that finished before the deadline
         forced = False # True if we stopped early because a forced win or loss was found

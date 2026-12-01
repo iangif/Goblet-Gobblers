@@ -176,62 +176,162 @@ def live_lines(board):
 
 # ===================================================================================
 # EVALUATION
-#
-# Eval(state) = sum over live lines of [value(line, player) - value(line, opponent)]
-#   where player is the side to move, so a positive score is good for the side to move.
-#   NOTE: we are using the negamax convention because the game is:
-#       (i) two-player and
-#       (ii) zero-sum.
-#
-# value(line, x) = GROWTH[n]
-#                  * (average "size weight" of x's pieces in the line)
-#                  * (product of discounts for the opponent's cells in the line)
-#   where:
-#       - n is the number of x's top pices in the line
-#       - GROWTH is the score associated to each n
-#       - size weights increase as the size increases since larger pieces are safer
-#       - discounts reduce the value of a line based on on the opponent's
-#         cells in the same line
-#         NOTE: a line that has an opponent's large has value=0
+# Version 2
+# Eval(state) = sum_i WEIGHTS[i] * features(state)[i], clamped to EVAL_BOUND
 # ===================================================================================
 
-# Both indexed by SMALL, MEDIUM, LARGE
-OPP_DISCOUNT = (0.5, 0.25, 0.0)
-SIZE_WEIGHT = (1.0, 1.5, 2.0)
+NUM_FEATURES = 13
+WEIGHTS = (
+    1.0, # open1
+    10.0, # open2
+    30.0, # stalled3
+    5000.0, # win_now
+    -400.0, # opp_threats
+    -3000.0, # opp_double
+    -5.0, # coverable
+    -20.0, # pinned
+    15.0, # res_large
+    8.0, # res_medium
+    3.0, # res_small
+    -20.0, # buried
+    1.0, # centrality
+)
 
-# GROWTH[n] for n pieces in a line
-GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
 
-def line_value(owners, sizes, line, x):
-    """Return a value representing how promising a line is for player x."""
-    n = 0 # x's top pieces in the line
-    weight_sum = 0.0 # sum of size weights
-    discount = 1.0 # product of discounts for the opponent's cells
+def features(state):
+    """Return the feature vector (list of NUM_FEATURES numbers) of a
+    NON-terminal position, from state.to_move's point of view"""
+    top_owner, top_size, slots = state.top_owner, state.top_size, state.slots
+    lines_at = state.lines_at
+    me = state.to_move
+    opp = 3 - me
 
-    for i in line:
-        owner = owners[i]
-        if owner == x:
-            n += 1
-            weight_sum += SIZE_WEIGHT[sizes[i]]
-        elif owner != EMPTY:
-            discount *= OPP_DISCOUNT[sizes[i]]
-            if discount == 0.0:
-                return 0.0
+    # One pass over the cells
+    # All following feature lists are one-indexed (indexed by player number)
+    avail = [None, list(state.res[1]), list(state.res[2])]
+    central = [0, 0, 0]
+    buried = [0, 0, 0]
+    for i in range(16):
+        o = top_owner[i]
+        if o != 1 and o != 2:
+            continue
+        s = top_size[i]
+        avail[o][s] += 1
+        central[o] += len(lines_at[i])
+        base = 3 * i
+        for t in range(s):
+            u = slots[base + t]
+            if u:
+                buried[u] += 1
 
-    if n == 0:
-        return 0.0
-
-    return GROWTH[n] * (weight_sum / n) * discount
+    # Largest size each player can bring anywhere (-1 --> nothing)
+    max_av = [0, -1, -1]
+    for x in (1, 2):
+        a = avail[x]
+        max_av[x] = 2 if a[2] else (1 if a[1] else (0 if a[0] else -1))
+    
+    # Coverable and pinned top pieces
+    coverable = [0, 0, 0]
+    pinned = [0, 0, 0]
+    for i in range(16):
+        x = top_owner[i]
+        if x != 1 and x != 2:
+            continue
+        y = 3 - x
+        s = top_size[i]
+        if s < max_av[y]:
+            coverable[x] += 1
+        # owner of the pieces that would be revealed by lifting the top piece
+        revealed = 0
+        base = 3 * i
+        for t in range(s - 1, -1, -1):
+            if slots[base + t]:
+                revealed = slots[base + t]
+                break
+        if revealed == y:
+            for line in lines_at[i]:
+                k = 0
+                for j in line:
+                    if j != i and top_owner[j] == y:
+                        k += 1
+                if k == 3:
+                    pinned[x] += 1
+                    break
+    
+    # Line features
+    open1 = [0, 0, 0]
+    open2 = [0, 0, 0]
+    stalled3 = [0, 0, 0]
+    threat_cells = [None, set(), set()]
+    for line in state.lines:
+        for x in (1, 2):
+            # what x can bring to this line, excluding x's own pieces already in the line
+            a0, a1, a2 = avail[x]
+            n = 0
+            for j in line:
+                if top_owner[j] == x:
+                    n += 1
+                    s = top_size[j]
+                    if s == 0:
+                        a0 -= 1
+                    elif s == 1:
+                        a1 -= 1
+                    else:
+                        a2 -= 1
+            if n == 0:
+                continue
+            m = 2 if a2 > 0 else (1 if a1 > 0 else (0 if a0 > 0 else -1))
+            ok = True # whether every non-x cell is takeable
+            last = -1 # the non-x cell (used when n == 3)
+            for j in line:
+                o = top_owner[j]
+                if o == x:
+                    continue
+                last = j
+                if top_size[j] >= m:
+                    ok = False
+                    break
+            if n == 1:
+                if ok:
+                    open1[x] += 1
+            elif n == 2:
+                if ok:
+                    open2[x] += 1
+            else:
+                if ok:
+                    threat_cells[x].add(last)
+                else:
+                    stalled3[x] += 1
+    
+    n_opp_threats = len(threat_cells[opp])
+    return [
+        open1[me] - open1[opp],
+        open2[me] - open2[opp],
+        stalled3[me] - stalled3[opp],
+        1.0 if threat_cells[me] else 0.0,
+        n_opp_threats,
+        1.0 if n_opp_threats >= 2 else 0.0,
+        coverable[me] - coverable[opp],
+        pinned[me] - pinned[opp],
+        state.res[me][2] - state.res[opp][2],
+        state.res[me][1] - state.res[opp][1],
+        state.res[me][0] - state.res[opp][0],
+        buried[me] - buried[opp],
+        central[me] - central[opp],
+    ]
 
 
 def evaluate(state):
-    """Evaluate a state position (from state.to_move's point of view)."""
-    owners, sizes = state.top_owner, state.top_size
-    me = state.to_move
-    opp = 3 - me
+    """Evaluation of a NON-terminal position from state.to_move's point of view.
+    Positive is good for the side to move."""
+    f = features(state)
     score = 0.0
-    for line in state.lines:
-        score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
+    for w, v in zip(WEIGHTS, f):
+        score += w * v
+    if score > EVAL_BOUND:
+        return EVAL_BOUND
+    if score < -EVAL_BOUND:
+        return -EVAL_BOUND
     return score
 
 

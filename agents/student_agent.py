@@ -24,6 +24,7 @@ TIME_BUDGET = 1.6 # seconds allowed per step
 MAX_DEPTH = 7 # max depth 2 for baseline search
 DEBUG_LOG = True # prints one line per move;
 EVAL_CACHE_MAX = 500_000 # clear the eval cache when it grows past this (memory guard)
+TT_MAX = 500_000 # clear the transposition table when it grows past this (memory guard)
 
 CELL = [(r, c) for r in range(4) for c in range(4)]   # cell index -> (row, col)
 IDX = {rc: i for i, rc in enumerate(CELL)}             # (row, col) -> cell index
@@ -49,14 +50,16 @@ class State:
     res[player][size] = pieces left in the reserve
     h = Zobrist hash of (slots, res, to_move), kept up to date by play() and undo()
     eval_cache = {hash: evaluate(state)}, shared across the whole game
+    tt = transposition table {hash: (depth, flag, value, best move)}, shared across the whole game
     """
 
-    def __init__(self, board, reserves, to_move, ply, lines, history=None, eval_cache=None):
+    def __init__(self, board, reserves, to_move, ply, lines, history=None, eval_cache=None, tt=None):
         self.to_move = to_move
         self.ply = ply
         self.killers = {}
         self.history = history if history is not None else {}
         self.eval_cache = eval_cache if eval_cache is not None else {}
+        self.tt = tt if tt is not None else {}
         self.slots = [int(board[r, c, s]) for (r, c) in CELL for s in range(3)]
         self.res = [[int(reserves[p, s]) for s in range(3)] for p in range(3)]
         self.top_owner = [0] * 16
@@ -386,6 +389,25 @@ def evaluate(state):
 class SearchTimeout(Exception):
     """Raised inside negamax when the deadline passes; step() catches it."""
 
+EXACT, LOWER, UPPER = 0, 1, 2 # TT flags
+WIN_THRESHOLD = WIN_SCORE - 1000 # scores beyond this are wins/losses (evals are <= EVAL_BOUND)
+
+def to_tt(val, dist):
+    """Win score relative to the root -> relative to this node (for storing)."""
+    if val > WIN_THRESHOLD:
+        return val + dist
+    if val < -WIN_THRESHOLD:
+        return val - dist
+    return val
+
+def from_tt(val, dist):
+    """Inverse of to_tt (for reading)."""
+    if val > WIN_THRESHOLD:
+        return val - dist
+    if val < -WIN_THRESHOLD:
+        return val + dist
+    return val
+
 def order_moves(moves, state, dist):
     k1, k2 = state.killers.get(dist, (None, None))
     history = state.history
@@ -422,6 +444,24 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
     if state.is_draw():
         return 0
 
+    # transposition table lookup: reuse a search of this position that was at least as deep
+    h = state.h
+    use_tt = state.ply + depth < MAX_PLIES # the subtree cannot reach the ply cap
+    tt_move = None
+    alpha0 = alpha
+    if use_tt:
+        entry = state.tt.get(h)
+        if entry is not None:
+            e_depth, e_flag, e_val, tt_move = entry
+            if e_depth >= depth and state.ply + e_depth < MAX_PLIES:
+                e_val = from_tt(e_val, dist)
+                if e_flag == EXACT:
+                    return e_val
+                if e_flag == LOWER and e_val >= beta:
+                    return e_val
+                if e_flag == UPPER and e_val <= alpha:
+                    return e_val
+
     if depth == 0: # Max depth reached; used heuristic to determine who is winning
         v = state.eval_cache.get(state.h)
         if v is None:
@@ -432,9 +472,15 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
     if not moves: # No legal moves --> they lose
         return -(WIN_SCORE - dist)
 
+    ordered = order_moves(moves, state, dist)
+    if tt_move is not None and tt_move in ordered: # best move from an earlier search goes first
+        ordered.remove(tt_move)
+        ordered.insert(0, tt_move)
+
     best = -float("inf")
+    best_mv = None
     # Recursive search with alpha-beta pruning
-    for mv in order_moves(moves, state, dist):
+    for mv in ordered:
         state.play(mv)
         
         try: # Recursivly evaluate the opponent's response
@@ -443,12 +489,22 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
             state.undo() # always undo the move so board state stays clean for next loop iteration
         if val > best: # track highest score 
             best = val
+            best_mv = mv
         if best > alpha: # update alpha, best score so far
             alpha = best
         if alpha >= beta: # Pruning
             record_cutoff(state, dist, mv, depth)
             break
 
+    # store the result
+    if use_tt:
+        if best <= alpha0:
+            flag = UPPER
+        elif best >= beta:
+            flag = LOWER
+        else:
+            flag = EXACT
+        state.tt[h] = (depth, flag, to_tt(best, dist), best_mv)
     return best
 
 def search_root(state, depth, deadline, first=None):
@@ -461,6 +517,10 @@ def search_root(state, depth, deadline, first=None):
 
     # Try all legal moves from the current board, trying strongest ones first
     moves = order_moves(state.moves(), state, 0)
+    if first is None: # first pass uses the TT move from the last turn's search
+        entry = state.tt.get(state.h)
+        if entry is not None:
+            first = entry[3]
     if first is not None and first in moves: # best move of the previous depth goes first
         moves.remove(first)
         moves.insert(0, first)
@@ -474,6 +534,8 @@ def search_root(state, depth, deadline, first=None):
             best_move, best_val = mv, val # update best
         if best_val > alpha: 
             alpha = best_val # update alpha so subsequent root moves can prune branches with worse scores
+    if state.ply + depth < MAX_PLIES:
+        state.tt[state.h] = (depth, EXACT, best_val, best_move)
     return best_move, best_val
 
 @register_agent("student_agent")          # do not change this string
@@ -487,6 +549,7 @@ class StudentAgent(Agent):
         self.lines = None # live lines, built on the first step
         self.history = {} # keeps history for the whole game
         self.eval_cache = {} # Zobrist hash -> eval
+        self.tt = {} # transposition table
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -513,7 +576,9 @@ class StudentAgent(Agent):
 
         if len(self.eval_cache) > EVAL_CACHE_MAX:
             self.eval_cache.clear()
-        state = State(board, reserves, player, ply, self.lines, self.history, self.eval_cache)
+        if len(self.tt) > TT_MAX:
+            self.tt.clear()
+        state = State(board, reserves, player, ply, self.lines, self.history, self.eval_cache, self.tt)
         best = state.moves()[0] # legal fall back move if time runs out
         depth_done = 0 # deepest search that finished before the deadline
         forced = False # True if we stopped early because a forced win or loss was found

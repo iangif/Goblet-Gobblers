@@ -33,55 +33,6 @@ IDX = {rc: i for i, rc in enumerate(CELL)}             # (row, col) -> cell inde
 # For now, they just wrap the given helper's, but later, we can try to optimize them.
 # ===================================================================================
 
-
-# class State:
-#     """Game position & whose turn it is."""
-
-#     def __init__(self, board, reserves, to_move, ply, lines, history=None):
-#         self.board = board
-#         self.reserves = reserves
-#         self.to_move = to_move
-#         self.ply = ply
-#         self.lines = lines
-#         self._history = []
-#         self.killers = {} # distance from the root -> the 2 latest moves that caused a cutoff there
-#         self.history = history if history is not None else {} # move -> how often it caused cutoffs
-
-#     def moves(self):
-#         """Return a list of all valid moves."""
-#         return get_valid_moves(self.board, self.reserves, self.to_move)
-
-#     def play(self, mv):
-#         """Executes a move on the board and updates whose turn it is."""
-#         self._history.append((self.board, self.reserves))
-#         self.board, self.reserves = copy_state(self.board, self.reserves)
-#         execute_move(self.board, self.reserves, self.to_move, mv)
-#         self.to_move = 3 - self.to_move
-#         self.ply += 1
-
-#     def undo(self):
-#         """Undo the most recent move and restore the state."""
-#         self.board, self.reserves = self._history.pop()
-#         self.to_move = 3 - self.to_move
-#         self.ply -= 1
-    
-#     def winner(self):
-#         """Return the winner right after `last_mover` moved: 1 or 2, or 0 if nobody has a line."""
-#         last_mover = 3 - self.to_move
-#         return check_winner(self.board, last_mover)
-
-#     def is_draw(self):
-#         """Return whether the current state results in a draw."""
-#         return self.ply >= MAX_PLIES
-
-#     def tops(self):
-#         """
-#         Return the top piece of every cell as two 4 x 4 arrays, (owners, sizes)
-#         using the helper function. Returns lists instead since access is faster.
-#         """
-#         owners, sizes = top_view(self.board)
-#         return owners.tolist(), sizes.tolist()
-
 class State:
     """Game position stored as plain Python lists (no numpy in the search loop).
 
@@ -251,36 +202,6 @@ SIZE_WEIGHT = (1.0, 1.5, 2.0)
 # GROWTH[n] for n pieces in a line
 GROWTH = (0.0, 1.0, 10.0, 100.0, 1000.0)
 
-
-# def line_value(owners, sizes, line, x):
-#     """Return a value representing how promising a line is for player x."""
-#     n = 0 # x's top pieces in the line
-#     weight_sum = 0.0 # sum of size weights
-#     discount = 1.0 # product of discounts for the opponent's cells
-
-#     # Process each cell in the line
-#     for (r, c) in line:
-#         owner = owners[r][c]
-        
-#         # player's piece is on top
-#         if owner == x:
-#             n += 1
-#             weight_sum += SIZE_WEIGHT[sizes[r][c]]
-        
-#         # opponent's piece is on top
-#         elif owner != EMPTY:
-#             discount *= OPP_DISCOUNT[sizes[r][c]]
-#             if discount == 0.0:
-#                 # if the opponent has a large piece in the line,
-#                 # automatically return 0
-#                 return 0.0
-    
-#     # player has no pieces in the line
-#     if n == 0:
-#         return 0.0
-
-#     return GROWTH[n] * (weight_sum / n) * discount
-
 def line_value(owners, sizes, line, x):
     """Return a value representing how promising a line is for player x."""
     n = 0 # x's top pieces in the line
@@ -302,19 +223,6 @@ def line_value(owners, sizes, line, x):
 
     return GROWTH[n] * (weight_sum / n) * discount
 
-# def evaluate(state):
-#     """Evaluate a state position to get a heuristic score of a NON-terminal position.
-#     The evaluation is from state.to_move's point of view (consistent with negamax).
-
-#     Positive --> good for the side to move.
-#     """
-#     owners, sizes = state.tops()
-#     me = state.to_move
-#     opp = 3 - me
-#     score = 0.0
-#     for line in state.lines:
-#         score += line_value(owners, sizes, line, me) - line_value(owners, sizes, line, opp)
-#     return score
 
 def evaluate(state):
     """Evaluate a state position (from state.to_move's point of view)."""

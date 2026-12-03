@@ -469,7 +469,7 @@ def negamax(state, depth, alpha, beta, root_ply, deadline):
             state.eval_cache[state.h] = v
         return v
     moves = state.moves()
-    if not moves: # No legal moves --> they lose
+    if not moves: # No legal moves --> lose
         return -(WIN_SCORE - dist)
 
     ordered = order_moves(moves, state, dist)

@@ -1,9 +1,12 @@
 """Student agent: edit ONLY this file.
 
 Sections:
-    STATE (shared) is a thin wrapper around helper functions for later improvement
-    EVALUATION implements the evaluation function evaluate()
-    SEARCH writes StudentAgent.step() and the search algorithm
+    CONSTANTS       search limits, cache sizes, and hash keys
+    STATE           list-based board with in-place play()/undo()
+    EVALUATION      features() and evaluate()
+    SEARCH          negamax with alpha-beta, transposition table, killer/history move ordering
+    OPENING BOOK    symmetry tables, BOOK, lookup functions
+    STUDENT AGENT   StudentAgent.step() runs iterative deepening until the time budget
 """
 from agents.agent import Agent
 from store import register_agent
@@ -21,8 +24,8 @@ import time
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
-MAX_DEPTH = 7 # max depth 2 for baseline search
-DEBUG_LOG = True # prints one line per move;
+MAX_DEPTH = 7 # iterative deepening stps at this depth even if time remains
+DEBUG_LOG = False # prints one line per move
 EVAL_CACHE_MAX = 500_000 # clear the eval cache when it grows past this (memory guard)
 TT_MAX = 500_000 # clear the transposition table when it grows past this (memory guard)
 
@@ -38,8 +41,8 @@ Z_SIDE = _zrng.getrandbits(64)
 # ===================================================================================
 # STATE
 # 
-# Search and evaluation interact with the position through these methods.
-# For now, they just wrap the given helper's, but later, we can try to optimize them.
+# Search and evaluation read and change the positions through this class.
+# It keeps the board in plain lists and changes it in place with play() and undo().
 # ===================================================================================
 
 class State:
@@ -127,6 +130,7 @@ class State:
         return out
 
     def play(self, mv):
+        """Play mv for the side to move; updates hash and last_win"""
         p = self.to_move
         size = mv.size
         slots, top_owner, top_size = self.slots, self.top_owner, self.top_size
@@ -178,6 +182,7 @@ class State:
         self.ply += 1
 
     def undo(self):
+        """Take back the last move played."""
         src, dest, size, old_o, old_s, self.h = self.undo_stack.pop()
         self.to_move = 3 - self.to_move
         self.ply -= 1
@@ -194,9 +199,11 @@ class State:
         self.last_win = 0 # a position we undo to was never terminal
 
     def winner(self):
+        """Returns winner (0, 1, or 2) after the last move played"""
         return self.last_win
 
     def is_draw(self):
+        """True once the game has reached the ply limit"""
         return self.ply >= MAX_PLIES
 
 
@@ -204,7 +211,7 @@ def live_lines(board):
     """Return a list of the lines that do not contain an obstacle.
     
     A line through an obstacle can never be used to win, so ignore it.
-    This function is called once.
+    This function is called once per game on the first step.
     """
     return [line for line in LINES[WIN_LENGTH]
             if all(board[r, c, 0] != OBSTACLE for (r, c) in line)]
@@ -541,6 +548,7 @@ def search_root(state, depth, deadline, first=None):
 
 # ===================================================================================
 # OPENING BOOK
+# Precomputed moves for the first BOOK_PLIES plies.
 # Constants are defined here, see then end of the file for the BOOK and functions
 # ===================================================================================
 

@@ -24,7 +24,7 @@ import time
 WIN_SCORE = 1_000_000 # score of a won position
 EVAL_BOUND = 100_000 # bound on eval function
 TIME_BUDGET = 1.6 # seconds allowed per step
-MAX_DEPTH = 7 # iterative deepening stps at this depth even if time remains
+MAX_DEPTH = 8 # iterative deepening stps at this depth even if time remains
 DEBUG_LOG = False # prints one line per move
 EVAL_CACHE_MAX = 500_000 # clear the eval cache when it grows past this (memory guard)
 TT_MAX = 500_000 # clear the transposition table when it grows past this (memory guard)
